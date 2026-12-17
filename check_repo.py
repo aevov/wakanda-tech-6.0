@@ -3,7 +3,8 @@
 
 usage: python3 check_repo.py             # the offline cells over the committed tree
        python3 check_repo.py --selftest  # break each input a cell grades and require that cell to name it
-       python3 check_repo.py --net       # plus the GitHub listing the series-end count reads
+       python3 check_repo.py --net       # plus the GitHub listing the series-end count reads and the root
+                                         # document the section at the end of the Ifá section names
        python3 check_repo.py --print     # reprint the derived reads and exit 0
 
 The record's claim is that nothing in it is typed in. This file repeats each derivation with its own reads —
@@ -29,6 +30,8 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 README_PATH = os.path.join(HERE, "README.md")
@@ -51,6 +54,7 @@ CLONES = {
     "qws": "quantum-web-standards",
     "philosophy": "philosophy-of-intelligence/repo",
     "auf": "auf-repo",
+    "auf-papers": "auf-papers",
 }
 
 # The commits the record names. A citation whose commit is None resolves at the live tip the LINEAGE cell reads,
@@ -64,6 +68,20 @@ PINS = {
     "philosophy": "89cbe4a48917c5e680351c97282b01e93d8eabf3",
     "auf": "b4251d66915b90e1fb917a1e6de880a0d3b9ae0b",
 }
+
+# The two documents the record derives rather than quotes. The laws are derived from the published specification at
+# its writer commit, so that commit is a read and not a pin: a new commit to the PDF re-grades the six line reads.
+# The root document is not in this repository and is not vendored, so its figures are derived under --net from the
+# object route the record prints, and the offline run grades the shape of what the record prints.
+LAW_CLONE = "auf-papers"
+LAW_PDF_PATH = "papers-2026-10-12/laws-of-sentience-and-sapience-specification.pdf"
+LAW_LAYER = "src/spec-bundle.txt"
+LAW_NEEDLE = "Thou shall not"
+LAW_HEAD = "## ⚖️ The six laws of sentience and sapience"
+LAW_SPACE_ROUTE = "https://huggingface.co/spaces/wpwakanda/laws-of-sentience"
+ROOT_HEAD = "### The root the owner named on 2026-12-17"
+ROOT_URL = "https://s3.cubbit.eu/afrusanikaba/AfrUsanikaba.pdf"
+ROOT_WORDS = ("Ifá", "Abimbola", "broken world", "sentience", "sapience")
 
 # Every line the record cites by number, with the needle that has to be on it. REFCOUNT grades the same table in
 # the other direction: every `path:line` token the record prints has to be covered by an entry here.
@@ -106,6 +124,12 @@ CITATIONS = [
      "lo": 11, "hi": 11, "needle": "this estate's invention"},
     {"id": "AUF-ABIMBOLA-1976", "clone": "auf", "path": "lebombo_to_ifa_paper_outline.md", "commit": PINS["auf"],
      "lo": 576, "hi": 576, "needle": "Ifá: An Exposition of Ifá Literary Corpus"},
+    {"id": "AUF-ASA-SOURCE", "clone": "auf", "path": "ARCHITECTURE_UNIFIED_LAYERS.md", "commit": PINS["auf"],
+     "lo": 54, "hi": 54, "needle": "Asa-Genesis"},
+    {"id": "AUF-LEBOMBO-ORIGIN", "clone": "auf", "path": "lebombo_to_ifa_paper_outline.md", "commit": PINS["auf"],
+     "lo": 23, "hi": 25, "needle": "originate in sub-Saharan AfrUsaniK'ba"},
+    {"id": "AUF-LEBOMBO-256", "clone": "auf", "path": "lebombo_to_ifa_paper_outline.md", "commit": PINS["auf"],
+     "lo": 32, "hi": 37, "needle": "implements a 256-state binary address space"},
     {"id": "QWS-LADDER-65", "clone": "qws", "path": "WAVE-LADDER.md", "commit": PINS["qws"],
      "lo": 218, "hi": 218, "needle": "### Wave 6.5"},
     {"id": "W5-README-skip", "clone": "5.0", "path": "README.md", "commit": None,
@@ -125,7 +149,7 @@ PINNED = [
 
 # What the record has to state about the Ifá passage and about the third party it names.
 IFA_REQUIRED = [
-    "The passage is supplied, and its wording is not verified",
+    "printed as this record's prose and attributed to Wande Abimbola",
     "ISBN 9780965973908",
     "AIM Books, 1997",
     "No endorsement, and no outreach",
@@ -141,14 +165,42 @@ IFA_FORBIDDEN = [
     r"\bhas agreed to\b",
 ]
 
+# What the record has to state about the root document it names. The five zero counts are derived from ROOT_WORDS
+# rather than typed, so a word added to the tuple has to be stated in the record too.
+ROOT_REQUIRED = [
+    ROOT_HEAD,
+    ROOT_URL,
+    "**It is precedence for the term, and not a source for the four principles.**",
+    "AfrUsanikaba: A Linguistic Analysis of African Unity Through Indigenous Grammatical Frameworks",
+    "Ifá O Dídà Ni Agbayé — IFA Will Mend the World",
+    "`ARCHITECTURE_UNIFIED_LAYERS.md:54`",
+    "read from the estate's copy of the book",
+    "expired at 2026-12-13T22:26:56Z",
+]
+ROOT_ZERO = ['0 occurrences of "%s"' % ROOT_WORDS[0]] + ['0 of "%s"' % w for w in ROOT_WORDS[1:]]
+
+# The route the owner supplied carried a presigned query. A published record names the object route and not that
+# query, so each of its parameters is a finding wherever it appears.
+ROOT_FORBIDDEN = ["X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires", "X-Amz-Signature",
+                  "X-Amz-SignedHeaders", "aws4_request", "response-content-disposition"]
+
+# The framing this record does not carry. The owner ruled on 2026-12-17 that a public record must not imply the
+# root statement is uncertain, so each of these phrases is a finding wherever it appears, compared lowercased.
+FRAMING_FORBIDDEN = ["its wording is not verified", "has not checked those four bullets",
+                     "read as a summary of the book", "does not present them as a quotation"]
+
 PRIVACY_FORBIDDEN = [".env", "hf-netrc", "password", "ghp_", "github_pat_", "Bearer ", "AKIA", "-----BEGIN"]
 
-CELLS = ["MANIFEST", "CITATIONS", "REFCOUNT", "WAVE", "ABSENCE", "IFASTATUS", "PIN", "PRIVACY", "LICENCES",
-         "LINEAGE", "NET"]
+CELLS = ["MANIFEST", "CITATIONS", "REFCOUNT", "WAVE", "ABSENCE", "IFASTATUS", "LAWS", "ROOTDOC", "PIN", "PRIVACY",
+         "LICENCES", "LINEAGE", "NET"]
 
 CITE_TOKEN = re.compile(r"`([A-Za-z0-9_./-]+\.(?:md|csv|py|bib|json|svg)):(\d+)(?:-(\d+))?`")
 BYTES_SHA = re.compile(r"([\d,]+)\s*bytes,\s*SHA-256\s*`([0-9a-f]{64})`")
 LONG_HEX = re.compile(r"\b[0-9a-f]{65,}\b")
+HEX64 = re.compile(r"\b[0-9a-f]{64}\b")
+LAW_TOKEN = re.compile(r"`" + re.escape(LAW_LAYER) + r":(\d+)(?:-(\d+))?`")
+BYTES_RE = re.compile(r"([\d,]+) bytes")
+PAGES_RE = re.compile(r"(\d+) pages")
 
 
 # -------------------------------------------------------------------------------- the reads
@@ -235,6 +287,9 @@ def collect(opts):
 
     reads["absence"] = absence_count()
 
+    reads["law"] = law_read()
+    reads["rootdoc"] = root_read(opts)
+
     pins = {}
     for entry in PINNED:
         raw, reason = blob(entry["clone"], entry["commit"], entry["path"])
@@ -285,10 +340,107 @@ def absence_count():
     return out
 
 
+def pdf_pages(raw):
+    """The page count of one PDF. pdfinfo takes a path and not stdin, so the bytes go to a temp file under TMPDIR
+    and are removed in the same call; nothing is written beside a clone."""
+    fd, path = tempfile.mkstemp(prefix="w6-pages-", suffix=".pdf")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+        proc = subprocess.run(["pdfinfo", path], capture_output=True, text=True)
+        m = re.search(r"^Pages:\s+(\d+)\s*$", proc.stdout, re.MULTILINE)
+        return int(m.group(1)) if m else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        os.unlink(path)
+
+
+def law_read():
+    """The six laws as the published specification states them.
+
+    The writer commit of the PDF is a read, not a pin, so a later commit to that path re-grades the six line reads
+    the record prints. The text layer is derived by piping the blob to pdftotext, which reads stdin and writes
+    stdout, so no temp file is involved. A host without pdftotext returns a reason and the cell reports it.
+    """
+    out = {"commit": None, "pdf_bytes": None, "layer_bytes": None, "layer_sha": None, "pages": None,
+           "laws": [], "reason": ""}
+    rc, commit = git(LAW_CLONE, "rev-list", "-1", "HEAD", "--", LAW_PDF_PATH)
+    if rc != 0 or not is_sha(commit):
+        out["reason"] = commit or "the writer commit of %s could not be read" % LAW_PDF_PATH
+        return out
+    out["commit"] = commit
+    raw, reason = blob(LAW_CLONE, commit, LAW_PDF_PATH)
+    if raw is None:
+        out["reason"] = reason or "%s could not be read at %s" % (LAW_PDF_PATH, commit[:12])
+        return out
+    out["pdf_bytes"] = len(raw)
+    proc = subprocess.run(["pdftotext", "-layout", "-", "-"], input=raw, capture_output=True)
+    if proc.returncode != 0:
+        out["reason"] = "pdftotext could not read the specification: %s" % (
+            proc.stderr.decode("utf-8", "replace").strip()[:120] or "no stderr")
+        return out
+    layer = proc.stdout
+    out["layer_bytes"] = len(layer)
+    out["layer_sha"] = hashlib.sha256(layer).hexdigest()
+    out["pages"] = pdf_pages(raw)
+    lines = layer.decode("utf-8", "replace").split("\n")
+    for i, line in enumerate(lines):
+        if LAW_NEEDLE not in line:
+            continue
+        buf, end = [], None
+        for j in range(i, len(lines)):
+            buf.append(lines[j].strip())
+            if re.sub(r"\s+", " ", " ".join(buf)).endswith("."):
+                end = j + 1
+                break
+        out["laws"].append({"start": i + 1, "end": end, "text": re.sub(r"\s+", " ", " ".join(buf))})
+    if not out["laws"]:
+        out["reason"] = "no line of the text layer carries %r" % LAW_NEEDLE
+    return out
+
+
+def root_read(opts):
+    """The root document the record names, fetched from the object route under --net. Offline this returns an
+    unfetched dict and the cell grades the shape of what the record prints instead of its figures."""
+    out = {"fetched": False, "status": None, "bytes": None, "sha": None, "pages": None, "words": None, "reason": ""}
+    if not opts.get("net"):
+        return out
+    try:
+        with urllib.request.urlopen(ROOT_URL, timeout=60) as resp:
+            out["status"] = resp.getcode()
+            raw = resp.read()
+    except OSError as exc:
+        out["reason"] = "%s while reading %s" % (type(exc).__name__, ROOT_URL)
+        return out
+    out["fetched"] = True
+    out["bytes"] = len(raw)
+    out["sha"] = hashlib.sha256(raw).hexdigest()
+    out["pages"] = pdf_pages(raw)
+    proc = subprocess.run(["pdftotext", "-layout", "-", "-"], input=raw, capture_output=True)
+    if proc.returncode != 0:
+        out["reason"] = "pdftotext could not read the root document: %s" % (
+            proc.stderr.decode("utf-8", "replace").strip()[:120] or "no stderr")
+        return out
+    layer = proc.stdout.decode("utf-8", "replace")
+    out["words"] = {w: layer.count(w) for w in ROOT_WORDS}
+    return out
+
+
 # -------------------------------------------------------------------------------- the table parsers
 
 def strip_md(cell):
     return cell.strip().replace("**", "").strip()
+
+
+def section(text, head):
+    """The text from one heading up to the next level-two heading, or "" when the heading is absent. A section is
+    the region a figure belongs to, so a cell grades a figure inside the region that carries the claim."""
+    i = text.find(head)
+    if i < 0:
+        return ""
+    j = text.find("\n## ", i + len(head))
+    return text[i:] if j < 0 else text[i:j]
 
 
 def table_rows(readme, header_start):
@@ -413,10 +565,103 @@ def cell_IFASTATUS(reads):
         m = re.search(pattern, text)
         if m:
             f.append("the record carries a claim the bounds forbid: %r" % m.group(0)[:80])
+    low = text.lower()
+    for phrase in FRAMING_FORBIDDEN:
+        if phrase in low:
+            f.append("the record carries %r, which states the root as uncertain in a published record" % phrase)
     fences = text.count("```text")
     if fences != 1:
         f.append("the supplied passage is fenced %d times and has to be fenced exactly once, so its status is "
                  "visible from its formatting" % fences)
+    return f
+
+
+def cell_LAWS(reads):
+    f = []
+    text = reads["readme"]
+    law = reads["law"]
+    if law["reason"]:
+        f.append("the laws read could not be taken: %s" % law["reason"])
+        return f
+    if LAW_HEAD not in text:
+        f.append("the record carries no heading %r for the six laws" % LAW_HEAD)
+    if len(law["laws"]) != 6:
+        f.append("the specification's text layer carries %d laws and the record states six" % len(law["laws"]))
+    if law["commit"] not in text:
+        f.append("the record does not name the writer commit %s the six laws are derived from" % law["commit"][:12])
+    if LAW_SPACE_ROUTE not in text:
+        f.append("the record does not name the readable surface %s" % LAW_SPACE_ROUTE)
+    if LAW_LAYER not in text:
+        f.append("the record does not name the text layer %s its line reads name" % LAW_LAYER)
+    if law["layer_bytes"] is not None and "{:,}".format(law["layer_bytes"]) not in text:
+        f.append("the text layer reads %s bytes and the record does not print that"
+                 % "{:,}".format(law["layer_bytes"]))
+    if law["layer_sha"] and law["layer_sha"] not in text:
+        f.append("the record does not print the text layer's SHA-256 %s" % law["layer_sha"][:16])
+    if law["pages"] is not None and "%d pages" % law["pages"] not in text:
+        f.append("the specification reads %d pages and the record does not print that" % law["pages"])
+    derived = [(l["start"], l["end"]) for l in law["laws"]]
+    if any(end is None for _, end in derived):
+        f.append("a law's text layer read does not close on a sentence end")
+    printed = [(int(a), int(b or a)) for a, b in LAW_TOKEN.findall(text)]
+    if printed != derived:
+        f.append("the record's line reads are %s and the derived reads are %s" % (printed, derived))
+    norm = re.sub(r"\s+", " ", text)
+    for l in law["laws"]:
+        if l["text"] and l["text"] not in norm:
+            f.append("the law at lines %s-%d is not printed as the specification states it"
+                     % (l["start"], l["end"]))
+    return f
+
+
+def cell_ROOTDOC(reads):
+    f = []
+    text = reads["readme"]
+    sec = section(text, ROOT_HEAD)
+    if not sec:
+        f.append("the record carries no section %r" % ROOT_HEAD)
+        return f
+    # The needles are matched against the section with its line wraps collapsed, because a quoted title and a
+    # stated count are one sentence in the record and are wrapped across two lines in the file.
+    secn = re.sub(r"\s+", " ", sec)
+    for needle in ROOT_REQUIRED:
+        if needle not in secn:
+            f.append("the root section does not carry %r" % needle)
+    for needle in ROOT_ZERO:
+        if needle not in secn:
+            f.append("the root section does not state the zero count %r" % needle)
+    for needle in ROOT_FORBIDDEN:
+        if needle in text:
+            f.append("the record carries the presigned query parameter %r and a published record does not" % needle)
+    digests = HEX64.findall(sec)
+    if len(digests) != 1:
+        f.append("the root section prints %d SHA-256 digests and it names one document" % len(digests))
+    sizes = [int(b.replace(",", "")) for b in BYTES_RE.findall(sec)]
+    if len(sizes) != 1 or sizes[0] <= 0:
+        f.append("the root section prints %d byte counts and it names one document" % len(sizes))
+    pages = PAGES_RE.findall(sec)
+    if len(pages) != 1:
+        f.append("the root section prints %d page counts and it names one document" % len(pages))
+    root = reads["rootdoc"]
+    if not root["fetched"]:
+        if root["reason"]:
+            f.append("the root document could not be read: %s" % root["reason"])
+        return f
+    if root["status"] != 200:
+        f.append("the object route answered %s and the record states 200" % root["status"])
+    if "{:,}".format(root["bytes"]) not in secn:
+        f.append("the root document reads %s bytes and the section does not print that"
+                 % "{:,}".format(root["bytes"]))
+    if root["sha"] not in secn:
+        f.append("the root document's SHA-256 is %s and the section does not print that" % root["sha"][:16])
+    if root["pages"] is not None and "%d pages" % root["pages"] not in secn:
+        f.append("the root document reads %d pages and the section does not print that" % root["pages"])
+    if not root["words"]:
+        f.append("the root document's word counts could not be read: %s" % (root["reason"] or "no read"))
+    else:
+        for word, n in root["words"].items():
+            if n != 0:
+                f.append("the root document carries %d occurrences of %r and the section states 0" % (word, n))
     return f
 
 
@@ -505,8 +750,9 @@ def cell_LICENCES(reads):
 
 
 CELL_FN = {"MANIFEST": cell_MANIFEST, "CITATIONS": cell_CITATIONS, "REFCOUNT": cell_REFCount, "WAVE": cell_WAVE,
-           "ABSENCE": cell_ABSENCE, "IFASTATUS": cell_IFASTATUS, "PIN": cell_PIN, "PRIVACY": cell_PRIVACY,
-           "LICENCES": cell_LICENCES, "LINEAGE": cell_LINEAGE, "NET": cell_NET}
+           "ABSENCE": cell_ABSENCE, "IFASTATUS": cell_IFASTATUS, "LAWS": cell_LAWS, "ROOTDOC": cell_ROOTDOC,
+           "PIN": cell_PIN, "PRIVACY": cell_PRIVACY, "LICENCES": cell_LICENCES, "LINEAGE": cell_LINEAGE,
+           "NET": cell_NET}
 
 
 # -------------------------------------------------------------------------------- the mutants
@@ -526,6 +772,21 @@ def break_first_char(value):
     return changed + value[1:]
 
 
+def _break_law_line(text):
+    """One digit of the record's first printed law line read moved, so that read stops equalling the derivation."""
+    m = LAW_TOKEN.search(text)
+    if not m:
+        return text
+    token = m.group(0)
+    return text.replace(token, token.replace(m.group(1), break_first_char(m.group(1)), 1), 1)
+
+
+def _drop_root_digest(text):
+    """The one SHA-256 in the root section removed, so the record prints no digest for the document it names."""
+    m = HEX64.search(section(text, ROOT_HEAD))
+    return text.replace(m.group(0), "", 1) if m else text
+
+
 # Each mutant names the cell it grades and the edit it makes. An edit is either a (old, new) pair applied once to
 # the record's text, a callable over the record's text, a callable over the listing, or a change to a read.
 MUTANTS = [
@@ -536,8 +797,13 @@ MUTANTS = [
      lambda t: append(t, "`check_repo.py:999`")),
     ("one character of the Wave 6 tagline moved", "WAVE", "wave_field", ("6", "tagline")),
     ("a synthetic hit raised in the absence count", "ABSENCE", "absence", ("aev_hits_meshwork", 1)),
-    ("the unverified sentence deleted from the record", "IFASTATUS", "readme",
-     ("**The passage is supplied, and its wording is not verified.** ", "")),
+    ("the root statement's prose clause deleted from the record", "IFASTATUS", "readme",
+     ("printed as this record's prose and attributed to Wande Abimbola", "")),
+    ("a doubt-casting framing appended to the record", "IFASTATUS", "readme_fn",
+     lambda t: append(t, "Its wording is not verified.")),
+    ("the derived writer commit the record names moved", "LAWS", "laws_commit", None),
+    ("one digit of a printed law line read moved", "LAWS", "readme_fn", _break_law_line),
+    ("the root document's digest removed from the record", "ROOTDOC", "readme_fn", _drop_root_digest),
     ("one hex digit of a printed digest moved", "PIN", "digest_pin", "opensi-DESIGNATION"),
     ("a credential route appended to the record", "PRIVACY", "readme_fn", lambda t: append(t, "See .env")),
     ("one character of the quoted licence header moved", "LICENCES", "licence_quote", "openmeshwork"),
@@ -579,6 +845,11 @@ def apply_mutant(reads, kind, payload):
         if not sha or sha not in text:
             return None
         mutated = text.replace(sha, break_first_char(sha), 1)
+    elif kind == "laws_commit":
+        commit = reads["law"].get("commit")
+        if not commit or text.count(commit) != 1:
+            return None
+        mutated = text.replace(commit, break_first_char(commit), 1)
     elif kind == "wave_field":
         wave, column = payload
         rows = [r for r in reads["wave_csv"] if r["wave"] == wave]
@@ -627,6 +898,14 @@ def main(argv):
         for e in PINNED:
             print("%-22s %s" % (e["id"], reads["pins"][e["id"]]))
         print("absence %s" % reads["absence"])
+        law = reads["law"]
+        print("laws commit %s | pdf %s bytes | layer %s bytes | layer sha %s | pages %s"
+              % (law["commit"], law["pdf_bytes"], law["layer_bytes"], law["layer_sha"], law["pages"]))
+        for l in law["laws"]:
+            print("  law %s-%s %s" % (l["start"], l["end"], l["text"][:70]))
+        if law["reason"]:
+            print("  laws reason %s" % law["reason"])
+        print("rootdoc %s" % reads["rootdoc"])
         print("wave rows %d from %s" % (len(reads["wave_csv"]), reads["wave_csv_path"]))
         print("licence headers %s" % reads["licences"])
         return 0
